@@ -23,7 +23,7 @@ export interface ParsedReservation {
   notas: string;
 }
 
-const reservationSchema: Schema = {
+const singleReservationSchema: Schema = {
   type: Type.OBJECT,
   properties: {
     isReservation: {
@@ -105,7 +105,9 @@ const reservationSchema: Schema = {
     "fechaTour",
     "horaPickUp",
     "nombreCliente",
+    "telefonoCliente",
     "hotelPuntoEncuentro",
+    "habitacion",
     "excursion",
     "adultos",
     "ninos",
@@ -116,26 +118,43 @@ const reservationSchema: Schema = {
     "saldoPendiente",
     "moneda",
     "metodoPago",
+    "notas",
   ],
+};
+
+const reservationBatchSchema: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    reservations: {
+      type: Type.ARRAY,
+      description:
+        "Una entrada por cada reserva independiente encontrada en el mensaje. Usa una lista vacía si no hay reservas.",
+      items: singleReservationSchema,
+    },
+  },
+  required: ["reservations"],
 };
 
 export async function parseWhatsAppReservation(
   rawText: string,
   senderFallback: string
-): Promise<ParsedReservation> {
+): Promise<ParsedReservation[]> {
   const todayStr = getDominicanDate();
 
   const prompt = `Eres el asistente operativo de "JAC Tour and Transfers" en Punta Cana, República Dominicana.
-Analiza el siguiente mensaje copiado de WhatsApp y extrae los datos estructurados de la reserva turística.
+Analiza el mensaje copiado de WhatsApp y extrae todas las reservas turísticas independientes que contenga.
 
 Reglas:
+- Devuelve una entrada separada en reservations por cada reserva o cliente independiente. No combines varias reservas en una sola.
+- Si el mensaje contiene una sola reserva, devuelve un arreglo con una entrada.
+- Si el mensaje no contiene ninguna reserva, devuelve reservations como arreglo vacío.
 - Fecha actual de referencia: ${todayStr}.
-- Devuelve fechaTour en formato YYYY-MM-DD únicamente cuando el mensaje indica explícitamente un día o una referencia temporal ("hoy", "mañana", "pasado mañana", día de la semana, fecha con números o mes).
-- Si el mensaje NO menciona cuándo se realizará el tour o traslado, fechaTour debe ser exactamente "Por confirmar". Nunca uses la fecha actual como valor predeterminado.
+- Para cada reserva, devuelve fechaTour en formato YYYY-MM-DD únicamente cuando esa reserva indica explícitamente un día o una referencia temporal ("hoy", "mañana", "pasado mañana", día de la semana, fecha con números o mes).
+- Si una reserva no menciona cuándo se realizará el tour o traslado, usa exactamente "Por confirmar". Nunca uses la fecha actual como valor predeterminado.
 - Si el mensaje no menciona quién es el vendedor, usa: "${senderFallback}".
 - Normaliza nombres de hoteles conocidos de Punta Cana / Bávaro / Cap Cana / Uvero Alto si vienen abreviados.
 - Si el texto dice "Pendiente: 50" o "Cobra chofer 50", colócalo en saldoPendiente y reflejalo en metodoPago.
-- Si el mensaje NO es una reserva, devuelve isReservation: false.
+- No inventes datos que no aparezcan; usa los valores por defecto indicados en el esquema.
 
 Mensaje de WhatsApp:
 """
@@ -159,21 +178,32 @@ const candidates = [
         contents: prompt,
         config: {
           responseMimeType: "application/json",
-          responseSchema: reservationSchema,
+          responseSchema: reservationBatchSchema,
           temperature: 0.1,
         },
       });
 
-      const jsonText = response.text || "{}";
-      const parsed = JSON.parse(jsonText) as ParsedReservation;
+      const jsonText = response.text || "null";
+      const parsed: unknown = JSON.parse(jsonText);
 
-      if (!hasDateReference(rawText)) {
-        parsed.fechaTour = "Por confirmar";
-      } else if (!isValidISODate(parsed.fechaTour)) {
-        parsed.fechaTour = "Por confirmar";
+      if (
+        typeof parsed !== "object" ||
+        parsed === null ||
+        !("reservations" in parsed) ||
+        !Array.isArray(parsed.reservations) ||
+        !parsed.reservations.every(isParsedReservation)
+      ) {
+        throw new Error("La respuesta del modelo no contiene una lista válida de reservas.");
       }
 
-      return parsed;
+      return parsed.reservations
+        .filter((reservation) => reservation.isReservation)
+        .map((reservation) => ({
+          ...reservation,
+          fechaTour: isValidISODate(reservation.fechaTour)
+            ? reservation.fechaTour
+            : "Por confirmar",
+        }));
     } catch (err) {
       lastError = err;
       console.warn(`Modelo ${modelName} ocupado, pasando al siguiente...`);
@@ -181,6 +211,43 @@ const candidates = [
   }
 
   throw lastError;
+}
+
+function isParsedReservation(value: unknown): value is ParsedReservation {
+  if (typeof value !== "object" || value === null) return false;
+
+  const reservation = value as Record<string, unknown>;
+  const stringFields: (keyof ParsedReservation)[] = [
+    "fechaTour",
+    "horaPickUp",
+    "nombreCliente",
+    "telefonoCliente",
+    "hotelPuntoEncuentro",
+    "habitacion",
+    "excursion",
+    "vendedor",
+    "moneda",
+    "metodoPago",
+    "notas",
+  ];
+  const numberFields: (keyof ParsedReservation)[] = [
+    "adultos",
+    "ninos",
+    "infantes",
+    "precioTotal",
+    "abonado",
+    "saldoPendiente",
+  ];
+
+  return (
+    typeof reservation.isReservation === "boolean" &&
+    stringFields.every((field) => typeof reservation[field] === "string") &&
+    numberFields.every(
+      (field) =>
+        typeof reservation[field] === "number" &&
+        Number.isFinite(reservation[field])
+    )
+  );
 }
 
 function getDominicanDate(): string {
@@ -194,22 +261,6 @@ function getDominicanDate(): string {
     parts.find((item) => item.type === type)?.value || "";
 
   return `${part("year")}-${part("month")}-${part("day")}`;
-}
-
-function hasDateReference(text: string): boolean {
-  const normalized = text
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
-
-  return [
-    /\b(hoy|manana|pasado manana|esta noche|siguiente semana)\b/,
-    /\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/,
-    /\b(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b/,
-    /\b\d{1,2}\s*[/.-]\s*\d{1,2}(?:\s*[/.-]\s*\d{2,4})?\b/,
-    /\b\d{4}-\d{2}-\d{2}\b/,
-    /\bel\s+\d{1,2}\b/,
-  ].some((pattern) => pattern.test(normalized));
 }
 
 function isValidISODate(value: string): boolean {

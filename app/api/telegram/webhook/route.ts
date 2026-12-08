@@ -177,9 +177,9 @@ export async function POST(req: NextRequest) {
       "⏳ Analizando reserva y sincronizando con Google Sheets..."
     );
 
-    const parsed = await parseWhatsAppReservation(text, senderName);
+    const parsedReservations = await parseWhatsAppReservation(text, senderName);
 
-    if (!parsed.isReservation) {
+    if (parsedReservations.length === 0) {
       await sendTelegramMessage(
         chatId,
         "ℹ️ El mensaje no parece contener datos de una reserva turística. Pega un voucher o mensaje con fecha, hotel y excursión.",
@@ -188,26 +188,38 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    const saved = await saveReservationToSheets(parsed);
+    await sendTelegramMessage(
+      chatId,
+      `✅ Detecté ${parsedReservations.length} reservas. Las estoy guardando.`
+    );
 
-    const estadoTexto =
-      parsed.saldoPendiente > 0
-        ? `Pendiente: $${parsed.saldoPendiente}`
-        : parsed.precioTotal > 0
-          ? "Pagado"
-          : "Monto por confirmar";
+    for (const [index, parsed] of parsedReservations.entries()) {
+      const saved = await saveReservationToSheets(parsed);
+      const estadoTexto =
+        parsed.saldoPendiente > 0
+          ? `Pendiente: $${parsed.saldoPendiente}`
+          : parsed.precioTotal > 0
+            ? "Pagado"
+            : "Monto por confirmar";
 
-    const confirmationMsg =
-      `✅ RESERVA REGISTRADA (${saved.reservaId})\n\n` +
-      `📅 Fecha: ${parsed.fechaTour} — ⏰ ${parsed.horaPickUp}\n` +
-      `🏝️ Excursión: ${parsed.excursion}\n` +
-      `👤 Cliente: ${parsed.nombreCliente} (${saved.totalPax} PAX)\n` +
-      `🏨 Pick-Up: ${parsed.hotelPuntoEncuentro} (Hab: ${parsed.habitacion || "N/A"})\n` +
-      `💼 Vendedor: ${parsed.vendedor}\n` +
-      `💵 Total: $${parsed.precioTotal} ${parsed.moneda} | ${estadoTexto}\n\n` +
-      `📂 Guardado en Reservas_Master, ${saved.pickUpTab}, Cuentas_Vendedores y ${saved.vendorBillingTab}.`;
+      const confirmationMsg =
+        `✅ RESERVA REGISTRADA (${saved.reservaId})\n\n` +
+        `📅 Fecha: ${parsed.fechaTour} — ⏰ ${parsed.horaPickUp}\n` +
+        `🏝️ Excursión: ${parsed.excursion}\n` +
+        `👤 Cliente: ${parsed.nombreCliente} (${saved.totalPax} PAX)\n` +
+        `🏨 Pick-Up: ${parsed.hotelPuntoEncuentro} (Hab: ${parsed.habitacion || "N/A"})\n` +
+        `💼 Vendedor: ${parsed.vendedor}\n` +
+        `💵 Total: $${parsed.precioTotal} ${parsed.moneda} | ${estadoTexto}\n\n` +
+        `📂 Guardado en Reservas_Master, ${saved.pickUpTab}, Cuentas_Vendedores y ${saved.vendorBillingTab}.`;
 
-    await sendTelegramMessage(chatId, confirmationMsg, getMainMenuKeyboard());
+      await sendTelegramMessage(
+        chatId,
+        confirmationMsg,
+        index === parsedReservations.length - 1
+          ? getMainMenuKeyboard()
+          : undefined
+      );
+    }
 
     return NextResponse.json({ ok: true });
   } catch (error) {

@@ -285,6 +285,75 @@ async function ensureStyledPickUpSheet(
   });
 }
 
+async function ensureTomorrowPickUpSheet(
+  sheets: ReturnType<typeof getSheetsClient>
+) {
+  const title = "PickUp_Manana";
+  await ensureStyledPickUpSheet(sheets, title, "Por confirmar");
+
+  const tomorrowDateFormula = '="FECHA: "&TEXT(TODAY()+1,"dd/mm/yyyy")';
+  const tomorrowDateCriteria =
+    `IFERROR(TEXT('Reservas_Master'!C2:C,"yyyy-mm-dd"),'Reservas_Master'!C2:C)=TEXT(TODAY()+1,"yyyy-mm-dd")`;
+  const tomorrowRowsFormula = [
+    `=IFERROR(FILTER('Reservas_Master'!I2:I,${tomorrowDateCriteria}),"")`,
+    `=IFERROR(FILTER('Reservas_Master'!D2:D,${tomorrowDateCriteria}),"")`,
+    `=IFERROR(FILTER('Reservas_Master'!G2:G,${tomorrowDateCriteria}),"")`,
+    `=ARRAYFORMULA(IF(A8:A<>"","JAC",""))`,
+    `=IFERROR(FILTER('Reservas_Master'!N2:N,${tomorrowDateCriteria}),"")`,
+    `=IFERROR(FILTER('Reservas_Master'!E2:E,${tomorrowDateCriteria}),"")`,
+    `=IFERROR(FILTER(IF('Reservas_Master'!K2:K+'Reservas_Master'!L2:L>0,'Reservas_Master'!J2:J&"+"&('Reservas_Master'!K2:K+'Reservas_Master'!L2:L),'Reservas_Master'!J2:J),${tomorrowDateCriteria}),"")`,
+    `=IFERROR(FILTER('Reservas_Master'!H2:H,${tomorrowDateCriteria}),"")`,
+    `=ARRAYFORMULA(IF(A8:A<>"","QT",""))`,
+    `=IFERROR(FILTER(IF('Reservas_Master'!Q2:Q>0,'Reservas_Master'!Q2:Q&IF('Reservas_Master'!R2:R="USD","US",'Reservas_Master'!R2:R),""),${tomorrowDateCriteria}),"")`,
+  ];
+
+  const currentFormulas = await sheets.spreadsheets.values.batchGet({
+    spreadsheetId: SPREADSHEET_ID,
+    ranges: [`'${title}'!C4`, `'${title}'!A8`],
+    valueRenderOption: "FORMULA",
+  });
+  const headerFormula = currentFormulas.data.valueRanges?.[0]?.values?.[0]?.[0];
+  const firstColumnFormula = currentFormulas.data.valueRanges?.[1]?.values?.[0]?.[0];
+
+  if (
+    headerFormula === tomorrowDateFormula &&
+    firstColumnFormula === tomorrowRowsFormula[0]
+  ) {
+    return;
+  }
+
+  await sheets.spreadsheets.batchUpdate({
+    spreadsheetId: SPREADSHEET_ID,
+    requestBody: {
+      requests: [
+        {
+          updateSpreadsheetProperties: {
+            properties: {
+              autoRecalc: "HOUR",
+              timeZone: "America/Santo_Domingo",
+            },
+            fields: "autoRecalc,timeZone",
+          },
+        },
+      ],
+    },
+  });
+  await sheets.spreadsheets.values.clear({
+    spreadsheetId: SPREADSHEET_ID,
+    range: `'${title}'!A8:J`,
+  });
+  await sheets.spreadsheets.values.batchUpdate({
+    spreadsheetId: SPREADSHEET_ID,
+    requestBody: {
+      valueInputOption: "USER_ENTERED",
+      data: [
+        { range: `'${title}'!C4`, values: [[tomorrowDateFormula]] },
+        { range: `'${title}'!A8:J8`, values: [tomorrowRowsFormula] },
+      ],
+    },
+  });
+}
+
 async function ensureStyledVendorBillingSheet(
   sheets: ReturnType<typeof getSheetsClient>,
   vendedorName: string
@@ -546,6 +615,7 @@ export async function saveReservationToSheets(data: ParsedReservation) {
   // 1. Asegurar pestañas necesarias (incluyendo la hoja individual del vendedor)
   await ensureMasterOrVendorSheet(sheets, "Reservas_Master", MASTER_HEADERS);
   await ensureStyledPickUpSheet(sheets, pickUpTab, fechaTourFinal);
+  await ensureTomorrowPickUpSheet(sheets);
   await ensureMasterOrVendorSheet(sheets, "Cuentas_Vendedores", VENDEDORES_HEADERS);
   const vendorBillingTab = await ensureStyledVendorBillingSheet(sheets, data.vendedor);
 
